@@ -1,0 +1,9 @@
+.dockerignore
+.git
+.github
+__pycache__
+*.pyc
+.venv
+venv
+tests
+audit

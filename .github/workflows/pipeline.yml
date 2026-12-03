@@ -1,0 +1,139 @@
+name: Assignment 6 - Multi Stage CI CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stage1-quality:
+    name: Stage 1 - Lint and Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile application
+        run: python -m compileall -q app tests scripts
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate infrastructure and pipeline files
+        run: python scripts/validate_project.py
+
+  stage2-container:
+    name: Stage 2 - Docker Build and ECR Push
+    needs: stage1-quality
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build -t assignment6-app:${GITHUB_SHA} .
+          docker save assignment6-app:${GITHUB_SHA} -o assignment6-image.tar
+
+      - name: Configure AWS credentials through OIDC
+        if: github.event_name != 'pull_request' && vars.AWS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Login to Amazon ECR
+        if: github.event_name != 'pull_request' && vars.AWS_ROLE_ARN != ''
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push image to ECR
+        if: github.event_name != 'pull_request' && vars.AWS_ROLE_ARN != ''
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_REPOSITORY || 'assignment6-app' }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag assignment6-app:${IMAGE_TAG} ${REGISTRY}/${REPOSITORY}:${IMAGE_TAG}
+          docker push ${REGISTRY}/${REPOSITORY}:${IMAGE_TAG}
+
+      - name: Save image artifact when AWS is not configured
+        if: vars.AWS_ROLE_ARN == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment6-docker-image
+          path: assignment6-image.tar
+          retention-days: 5
+
+  stage3-infrastructure:
+    name: Stage 3 - CloudFormation Validation
+    needs: stage2-container
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Validate CloudFormation template structure
+        run: python scripts/validate_infrastructure.py
+
+      - name: Upload infrastructure template
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment6-cloudformation
+          path: cloudformation/
+          retention-days: 5
+
+  stage4-deployment:
+    name: Stage 4 - Rolling Deployment Simulation
+    needs: stage3-infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Run rolling deployment simulation
+        run: python scripts/rolling_deploy.py
+
+      - name: Generate deployment audit record
+        run: python scripts/audit_logger.py
+
+      - name: Upload audit log
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment6-deployment-audit
+          path: audit/
+          retention-days: 30
+
+  security-exercise:
+    name: Security Vulnerability Simulation
+    needs: stage1-quality
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Simulate critical base image vulnerability
+        run: python scripts/security_check.py --simulate-vulnerability
+
+      - name: Apply simulated remediation
+        run: python scripts/security_check.py --remediated
+
+      - name: Upload security exercise report
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment6-security-report
+          path: audit/security-report.json
+          retention-days: 30
